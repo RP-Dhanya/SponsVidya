@@ -3,5 +3,5 @@ dist/
 .env
 .env.example
 # Student documents (Aadhaar, income certificates) must never be committed.
-uploads/
-data/
+/server/uploads/
+/server/data/
