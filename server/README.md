@@ -87,4 +87,4 @@ Everything is in MongoDB: document records in the `documents` collection, and th
 
 ## Deploying on Vercel
 
-Create a separate Vercel project from this repo with **Root Directory = `server`**. `vercel.json` routes every `/api/*` request to `api/index.js`. Set the same environment variables as `.env` (`MONGODB_*`, `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, `SESSION_HOURS`) plus `CORS_ORIGIN` = the frontend's URL, and allow `0.0.0.0/0` in Atlas → Network Access. Note: Vercel limits request bodies to 4.5 MB, so files between 4.5 and 5 MB are rejected there.
+Frontend and backend deploy together as **one Vercel project** with Root Directory = the repo root (`./`). The root `vercel.json` builds `frontend/` and routes every `/api/*` request to `/api/index.js`, which runs this Express app as a serverless function. Because both share one domain, no `VITE_API_URL` or `CORS_ORIGIN` is needed. Set the same environment variables as `.env` (`MONGODB_*`, `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, `SESSION_HOURS`) and allow `0.0.0.0/0` in Atlas → Network Access. Note: Vercel limits request bodies to 4.5 MB, so files between 4.5 and 5 MB are rejected there.

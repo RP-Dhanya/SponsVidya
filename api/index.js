@@ -1,8 +1,9 @@
-// Vercel serverless entry point. Every /api/* request is routed here (see ../vercel.json).
+// Vercel serverless entry point for the backend. vercel.json routes every /api/* request here,
+// while the frontend (frontend/dist) is served from the same domain — so no CORS or API URL setup.
 // The MongoDB connection and Express app are created once per warm instance and reused.
-import { createApp } from '../src/app.js';
-import { loadConfig } from '../src/config.js';
-import { connectMongo, describeMongoError } from '../src/repos.js';
+import { createApp } from '../server/src/app.js';
+import { loadConfig } from '../server/src/config.js';
+import { connectMongo, describeMongoError } from '../server/src/repos.js';
 
 let appPromise;
 
