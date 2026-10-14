@@ -95,7 +95,10 @@ export const api = {
           /* not JSON */
         }
         if (xhr.status >= 200 && xhr.status < 300 && data?.ok) resolve(data);
-        else if (!data) reject(new ApiError(OFFLINE, { status: xhr.status, code: 'NETWORK_ERROR' }));
+        // The hosting platform (e.g. Vercel, 4.5 MB request cap) can reject large uploads before our server sees them.
+        else if (!data && xhr.status === 413) {
+          reject(new ApiError('This file is too large to upload. Please use a file smaller than 4.5 MB.', { status: 413, code: 'FILE_TOO_LARGE' }));
+        } else if (!data) reject(new ApiError(OFFLINE, { status: xhr.status, code: 'NETWORK_ERROR' }));
         else reject(toError(xhr.status, data));
       };
       xhr.onerror = () => reject(new ApiError(OFFLINE, { code: 'NETWORK_ERROR' }));

@@ -83,4 +83,8 @@ curl -F "document=@aadhaar.pdf" http://localhost:5000/api/students/RIT2024CS001/
 
 ## Storage
 
-Files are saved under `uploads/<regNo>/` and their details in `data/documents.json`. Both are git-ignored — **they contain Aadhaar cards and income certificates; never commit or share them.**
+Everything is in MongoDB: document records in the `documents` collection, and the files themselves (Aadhaar cards, income certificates) in GridFS (`documentFiles.files` / `documentFiles.chunks`). The server keeps nothing on its own disk, so it can run on Vercel or any host.
+
+## Deploying on Vercel
+
+Create a separate Vercel project from this repo with **Root Directory = `server`**. `vercel.json` routes every `/api/*` request to `api/index.js`. Set the same environment variables as `.env` (`MONGODB_*`, `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, `SESSION_HOURS`) plus `CORS_ORIGIN` = the frontend's URL, and allow `0.0.0.0/0` in Atlas → Network Access. Note: Vercel limits request bodies to 4.5 MB, so files between 4.5 and 5 MB are rejected there.

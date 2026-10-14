@@ -72,6 +72,7 @@ export async function connectMongo(uri, dbName) {
   return {
     close: () => client.close(),
     dropDatabase: () => db.dropDatabase(), // used by tests on throwaway databases only
+    fileCount: () => db.collection('documentFiles.files').countDocuments(), // test helper
     students: {
       async create(data) {
         try {
@@ -156,7 +157,7 @@ export function memoryRepos() {
   const matches = (d, { regNo, regNos, status, type } = {}) =>
     (!regNo || d.regNo === regNo) && (!regNos || regNos.includes(d.regNo)) && (!status || d.status === status) && (!type || d.type === type);
   return {
-    fileCount: () => files.size, // test helper
+    fileCount: async () => files.size, // test helper
     documents: {
       list: async (filter) =>
         [...documents.values()]

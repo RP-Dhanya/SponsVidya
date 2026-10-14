@@ -1,7 +1,4 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { createApp } from '../src/app.js';
 import { hashPassword } from '../src/auth.js';
@@ -16,7 +13,7 @@ const png = () =>
   Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(20), Buffer.from('IEND'), Buffer.alloc(4)]);
 const jpg = () => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(50), Buffer.from([0xff, 0xd9])]);
 
-let server, base, dir, repos;
+let server, base, repos;
 const tokens = {}; // student tokens by register number, plus admin
 
 // `npm run test:mongo` runs the same tests against a throwaway database on the real cluster.
@@ -24,12 +21,9 @@ const useMongo = process.env.TEST_MONGO === '1';
 const mongoTestDb = `sponsvidya_test_${Date.now()}`;
 
 before(async () => {
-  dir = await mkdtemp(path.join(tmpdir(), 'sv-test-'));
   repos = useMongo ? await connectMongo(mongoUri(), mongoTestDb) : memoryRepos();
-  const app = await createApp(
+  const app = createApp(
     loadConfig({
-      uploadDir: path.join(dir, 'uploads'),
-      dataFile: path.join(dir, 'documents.json'),
       adminUsername: 'admin',
       adminPasswordHash: hashPassword(ADMIN_PASSWORD),
     }),
@@ -45,7 +39,6 @@ after(async () => {
   server.close();
   if (useMongo) await repos.dropDatabase();
   await repos.close();
-  await rm(dir, { recursive: true, force: true });
 });
 
 const json = async (res) => ({ status: res.status, body: await res.json() });
@@ -177,8 +170,8 @@ describe('student uploads', () => {
     const r = await json(await upload('RIT2024CS001', 'aadhaar', pdf('% v2\n'), 'aadhaar-v2.pdf'));
     assert.equal(r.status, 200);
     assert.equal(r.body.document.originalName, 'aadhaar-v2.pdf');
-    const files = await readdir(path.join(dir, 'uploads', 'RIT2024CS001'));
-    assert.equal(files.filter((f) => f.startsWith('aadhaar-')).length, 1);
+    // 3 documents uploaded, one replaced → the old file must have been deleted.
+    assert.equal(await repos.fileCount(), 3);
   });
 
   test('rejects files of 5 MB or more', async () => {
@@ -284,7 +277,9 @@ describe('admin review', () => {
     const file = await adminFetch(`/admin/documents/${aadhaar.id}/file`);
     assert.equal(file.status, 200);
     assert.equal(file.headers.get('content-type'), 'application/pdf');
-    assert.ok((await file.text()).startsWith('%PDF-'));
+    const text = await file.text();
+    assert.ok(text.startsWith('%PDF-'));
+    assert.ok(text.includes('% v2'), 'serves the replacement, not the original');
 
     const patch = (id, body) =>
       adminFetch(`/admin/documents/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
