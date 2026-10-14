@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import express from 'express';
 import multer from 'multer';
@@ -8,7 +7,7 @@ import { ApiError } from '../errors.js';
 import { inspectDocument } from '../fileCheck.js';
 import { limitContentLength, requireRole, validateDocParams } from '../middleware.js';
 
-// What API clients see — never the on-disk path.
+// What API clients see — never the storage ids.
 export const publicDocument = (r) => ({
   id: r.id,
   regNo: r.regNo,
@@ -28,10 +27,12 @@ export const publicDocument = (r) => ({
 const cleanName = (name) =>
   path.basename(String(name || 'document')).replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, '_').slice(0, 150);
 
-export function documentsRouter({ store, uploadDir, repos }) {
+// Documents (records + files) are stored through `repos.documents` — MongoDB/GridFS in production.
+export function documentsRouter({ repos }) {
   const router = express.Router();
+  const docs = repos.documents;
 
-  // Files are held in memory (max 5 MB) so they can be inspected before anything touches disk.
+  // Files are held in memory (max 5 MB) so they can be inspected before anything is stored.
   const upload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: MAX_FILE_BYTES - 1, files: 1, fields: 5, parts: 6, fieldSize: 1024 },
@@ -71,38 +72,42 @@ export function documentsRouter({ store, uploadDir, repos }) {
         );
       }
 
-      const { detected, ext, issues } = inspectDocument(req.file, MAX_FILE_BYTES);
+      const { detected, issues } = inspectDocument(req.file, MAX_FILE_BYTES);
       if (issues.length) {
         throw new ApiError(422, 'INVALID_DOCUMENT', `The ${DOC_TYPES[type].label} could not be accepted.`, { issues });
       }
 
-      const existing = store.find(regNo, type);
+      const existing = await docs.find(regNo, type);
       if (existing?.status === 'verified') {
         throw new ApiError(409, 'ALREADY_VERIFIED', `The ${DOC_TYPES[type].label} for ${regNo} is already verified and can't be replaced.`);
       }
 
-      const dir = path.join(uploadDir, regNo);
-      await mkdir(dir, { recursive: true });
-      const storedName = `${type}-${Date.now()}${detected.extensions.includes(ext) ? ext : detected.extensions[0]}`;
-      await writeFile(path.join(dir, storedName), req.file.buffer, { flag: 'wx' });
+      const originalName = cleanName(req.file.originalname);
+      const fileId = await docs.saveFile(req.file.buffer, { filename: `${regNo}-${type}-${originalName}`, contentType: detected.mime });
 
-      const record = await store.upsert({
-        id: existing?.id ?? randomUUID(),
-        regNo,
-        type,
-        status: 'pending',
-        originalName: cleanName(req.file.originalname),
-        storedName,
-        mimeType: detected.mime,
-        size: req.file.size,
-        sha256: createHash('sha256').update(req.file.buffer).digest('hex'),
-        uploadedAt: new Date().toISOString(),
-        reviewedAt: null,
-        note: '',
-      });
+      let record;
+      try {
+        record = await docs.upsert({
+          id: existing?.id ?? randomUUID(),
+          regNo,
+          type,
+          status: 'pending',
+          originalName,
+          fileId,
+          mimeType: detected.mime,
+          size: req.file.size,
+          sha256: createHash('sha256').update(req.file.buffer).digest('hex'),
+          uploadedAt: new Date().toISOString(),
+          reviewedAt: null,
+          note: '',
+        });
+      } catch (err) {
+        await docs.deleteFile(fileId); // don't leave an orphaned file behind
+        throw err;
+      }
 
       // Replace: remove the previous file only after the new one is safely recorded.
-      if (existing?.storedName) await rm(path.join(dir, existing.storedName), { force: true });
+      if (existing?.fileId) await docs.deleteFile(existing.fileId);
 
       res.status(existing ? 200 : 201).json({
         ok: true,
@@ -113,10 +118,11 @@ export function documentsRouter({ store, uploadDir, repos }) {
   );
 
   // Status of all three documents for a student.
-  router.get('/students/:regNo/documents', validateDocParams, requireStudent, ownRegNo, (req, res) => {
+  router.get('/students/:regNo/documents', validateDocParams, requireStudent, ownRegNo, async (req, res) => {
+    const mine = await docs.list({ regNo: req.regNo });
     const documents = Object.fromEntries(
       Object.entries(DOC_TYPES).map(([type, meta]) => {
-        const r = store.find(req.regNo, type);
+        const r = mine.find((d) => d.type === type);
         return [type, r ? publicDocument(r) : { type, label: meta.label, status: 'not_submitted' }];
       }),
     );
@@ -130,36 +136,38 @@ export function documentsRouter({ store, uploadDir, repos }) {
     });
   });
 
-  // ── Admin endpoints (Authorization: Bearer <session token>) ──────────
+  // ── Admin endpoints (Authorization: Bearer <admin session token>) ────
 
   const admin = requireRole(repos.sessions, 'admin');
 
-  router.get('/admin/documents', admin, (req, res) => {
+  router.get('/admin/documents', admin, async (req, res) => {
     const { status, type, regNo } = req.query;
-    const list = store
-      .list()
-      .filter((r) => (!status || r.status === status) && (!type || r.type === type) && (!regNo || r.regNo === String(regNo).toUpperCase()))
-      .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))
-      .map(publicDocument);
+    const list = (
+      await docs.list({
+        status: typeof status === 'string' ? status : undefined,
+        type: typeof type === 'string' ? type : undefined,
+        regNo: typeof regNo === 'string' ? regNo.toUpperCase() : undefined,
+      })
+    ).map(publicDocument);
     res.json({ ok: true, count: list.length, documents: list });
   });
 
-  router.get('/admin/documents/:id/file', admin, (req, res, next) => {
-    const r = store.get(req.params.id);
+  router.get('/admin/documents/:id/file', admin, async (req, res) => {
+    const r = await docs.get(req.params.id);
     if (!r) throw new ApiError(404, 'DOCUMENT_NOT_FOUND', 'No document with this id.');
+    const file = await docs.readFile(r.fileId);
+    if (!file) {
+      throw new ApiError(410, 'FILE_MISSING', 'The document record exists but its file is missing. Ask the student to upload it again.');
+    }
     res.type(r.mimeType);
     res.set('Content-Disposition', `inline; filename="${r.originalName.replace(/"/g, '')}"`);
     res.set('X-Content-Type-Options', 'nosniff');
-    res.sendFile(path.join(uploadDir, r.regNo, r.storedName), (err) => {
-      if (!err) return;
-      if (err.code === 'ENOENT') {
-        next(new ApiError(410, 'FILE_MISSING', 'The document record exists but its file is missing on the server. Ask the student to upload it again.'));
-      } else next(err);
-    });
+    res.set('Cache-Control', 'private, no-store');
+    res.send(file);
   });
 
   router.patch('/admin/documents/:id', admin, express.json({ limit: '10kb' }), async (req, res) => {
-    const r = store.get(req.params.id);
+    const r = await docs.get(req.params.id);
     if (!r) throw new ApiError(404, 'DOCUMENT_NOT_FOUND', 'No document with this id.');
     const { status, note = '' } = req.body ?? {};
     if (!['verified', 'rejected'].includes(status)) {
@@ -168,7 +176,7 @@ export function documentsRouter({ store, uploadDir, repos }) {
     if (status === 'rejected' && String(note).trim().length < 10) {
       throw new ApiError(400, 'NOTE_REQUIRED', 'Give the student a reason for rejection (at least 10 characters).');
     }
-    const updated = await store.update(r.id, {
+    const updated = await docs.update(r.id, {
       status,
       note: status === 'rejected' ? String(note).trim().slice(0, 500) : '',
       reviewedAt: new Date().toISOString(),

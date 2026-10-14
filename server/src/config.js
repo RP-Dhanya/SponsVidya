@@ -1,8 +1,3 @@
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-
 export const MAX_FILE_BYTES = 5 * 1024 * 1024; // files must be strictly smaller than 5 MB
 
 // The three documents a student must submit, keyed by the value used in the URL.
@@ -36,8 +31,8 @@ export function loadConfig(overrides = {}) {
     adminUsername: process.env.ADMIN_USERNAME || 'admin',
     adminPasswordHash: process.env.ADMIN_PASSWORD_HASH || '',
     sessionTtlMs: (Number(process.env.SESSION_HOURS) || 8) * 60 * 60 * 1000,
-    uploadDir: path.resolve(serverRoot, process.env.UPLOAD_DIR || 'uploads'),
-    dataFile: path.resolve(serverRoot, process.env.DATA_FILE || 'data/documents.json'),
+    // On Vercel the platform proxy sets the visitor's IP; elsewhere set TRUST_PROXY=1 behind a proxy.
+    trustProxy: process.env.VERCEL ? true : Number(process.env.TRUST_PROXY) || false,
     mongoUri: mongoUri(),
     mongoDb: process.env.MONGODB_DB || 'sponsvidya',
     ...overrides,

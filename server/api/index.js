@@ -1,0 +1,32 @@
+// Vercel serverless entry point. Every /api/* request is routed here (see ../vercel.json).
+// The MongoDB connection and Express app are created once per warm instance and reused.
+import { createApp } from '../src/app.js';
+import { loadConfig } from '../src/config.js';
+import { connectMongo, describeMongoError } from '../src/repos.js';
+
+let appPromise;
+
+function getApp() {
+  appPromise ??= (async () => {
+    const config = loadConfig();
+    if (!config.mongoUri) throw new Error('MongoDB is not configured (set the MONGODB_* environment variables in Vercel).');
+    const repos = await connectMongo(config.mongoUri, config.mongoDb);
+    return createApp(config, repos);
+  })().catch((err) => {
+    appPromise = undefined; // retry on the next request
+    throw err;
+  });
+  return appPromise;
+}
+
+export default async function handler(req, res) {
+  try {
+    const app = await getApp();
+    return app(req, res);
+  } catch (err) {
+    console.error('Startup failed:', describeMongoError(err));
+    res.statusCode = 503;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ ok: false, error: { code: 'SERVER_UNAVAILABLE', message: 'The server could not connect to the database. Please try again shortly.' } }));
+  }
+}

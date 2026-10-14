@@ -47,16 +47,22 @@ function validationError(fields) {
   return new ApiError(400, 'VALIDATION_ERROR', Object.values(fields)[0], { fields });
 }
 
-export function studentsRouter({ repos, store, sessionTtlMs, limiter }) {
+export function studentsRouter({ repos, sessionTtlMs, limiter }) {
   const router = express.Router();
   const json = express.json({ limit: '10kb' });
   const requireStudent = requireRole(repos.sessions, 'student');
   const requireAdmin = requireRole(repos.sessions, 'admin');
 
-  const docsFor = (regNo) => store.list().filter((d) => d.regNo === regNo);
+  // Loads documents for the given students in one query, grouped by register number.
+  const docsByRegNo = async (students) => {
+    const all = await repos.documents.list({ regNos: students.map((s) => s.regNo) });
+    const map = Object.fromEntries(students.map((s) => [s.regNo, []]));
+    for (const d of all) map[d.regNo]?.push(d);
+    return map;
+  };
 
   // What the student (and the admin) can see.
-  const privateView = (s) => ({
+  const privateView = (s, docs) => ({
     id: s.id,
     firstName: s.firstName,
     lastName: s.lastName,
@@ -68,11 +74,11 @@ export function studentsRouter({ repos, store, sessionTtlMs, limiter }) {
     cgpa: s.cgpa,
     needs: s.needs ?? [],
     joinedAt: s.createdAt?.toISOString?.().slice(0, 10) ?? s.joinedAt,
-    documents: docsFor(s.regNo).map(publicDocument),
+    documents: docs.map(publicDocument),
   });
 
   // What sponsors can see: no contact details, no document details — only each document's status.
-  const directoryView = (s) => ({
+  const directoryView = (s, docs) => ({
     id: s.id,
     firstName: s.firstName,
     lastName: s.lastName,
@@ -81,12 +87,14 @@ export function studentsRouter({ repos, store, sessionTtlMs, limiter }) {
     year: s.year,
     cgpa: s.cgpa,
     needs: s.needs ?? [],
-    documents: docsFor(s.regNo).map((d) => ({ type: d.type, status: d.status })),
+    documents: docs.map((d) => ({ type: d.type, status: d.status })),
   });
+
+  const ownView = async (s) => privateView(s, (await docsByRegNo([s]))[s.regNo]);
 
   const startSession = async (student) => ({
     ...(await repos.sessions.create({ role: 'student', studentId: student.id }, sessionTtlMs)),
-    student: privateView(student),
+    student: await ownView(student),
   });
 
   // ── Account ───────────────────────────────────────────────────────────
@@ -157,7 +165,7 @@ export function studentsRouter({ repos, store, sessionTtlMs, limiter }) {
   router.get('/students/me', requireStudent, async (req, res) => {
     const student = await repos.students.findById(req.session.studentId);
     if (!student) throw new ApiError(404, 'STUDENT_NOT_FOUND', 'Your student account no longer exists.');
-    res.json({ ok: true, student: privateView(student) });
+    res.json({ ok: true, student: await ownView(student) });
   });
 
   router.patch('/students/me', requireStudent, json, async (req, res) => {
@@ -166,17 +174,21 @@ export function studentsRouter({ repos, store, sessionTtlMs, limiter }) {
     if (!Object.keys(out).length) throw new ApiError(400, 'NOTHING_TO_UPDATE', 'Send at least one of: phone, department, year, cgpa, needs.');
     const student = await repos.students.update(req.session.studentId, { ...out, updatedAt: new Date() });
     if (!student) throw new ApiError(404, 'STUDENT_NOT_FOUND', 'Your student account no longer exists.');
-    res.json({ ok: true, student: privateView(student) });
+    res.json({ ok: true, student: await ownView(student) });
   });
 
   // ── Directory (sponsors) and admin view ───────────────────────────────
 
   router.get('/students', async (req, res) => {
-    res.json({ ok: true, students: (await repos.students.list()).map(directoryView) });
+    const students = await repos.students.list();
+    const docs = await docsByRegNo(students);
+    res.json({ ok: true, students: students.map((s) => directoryView(s, docs[s.regNo])) });
   });
 
   router.get('/admin/students', requireAdmin, async (req, res) => {
-    res.json({ ok: true, students: (await repos.students.list()).map(privateView) });
+    const students = await repos.students.list();
+    const docs = await docsByRegNo(students);
+    res.json({ ok: true, students: students.map((s) => privateView(s, docs[s.regNo])) });
   });
 
   return router;

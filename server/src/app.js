@@ -6,15 +6,15 @@ import { errorHandler, notFound } from './errors.js';
 import { adminAuthRouter } from './routes/admin.js';
 import { documentsRouter } from './routes/documents.js';
 import { studentsRouter } from './routes/students.js';
-import { createStore } from './store.js';
 
-// `repos` holds student accounts and sessions (MongoDB in production, in-memory in tests).
-export async function createApp(config, repos) {
-  const store = await createStore(config.dataFile);
+// `repos` holds students, sessions and documents (MongoDB in production, in-memory in tests).
+export function createApp(config, repos) {
   const limiter = createLoginLimiter();
   const app = express();
 
   app.disable('x-powered-by');
+  // Behind a hosting proxy (Vercel, Render…) this makes req.ip the visitor's real address.
+  if (config.trustProxy) app.set('trust proxy', config.trustProxy);
   app.use(cors({ origin: config.corsOrigins }));
 
   app.get('/api/health', (req, res) => {
@@ -22,8 +22,8 @@ export async function createApp(config, repos) {
   });
 
   app.use('/api', adminAuthRouter({ ...config, repos, limiter }));
-  app.use('/api', studentsRouter({ repos, store, sessionTtlMs: config.sessionTtlMs, limiter }));
-  app.use('/api', documentsRouter({ store, uploadDir: config.uploadDir, repos }));
+  app.use('/api', studentsRouter({ repos, sessionTtlMs: config.sessionTtlMs, limiter }));
+  app.use('/api', documentsRouter({ repos }));
 
   app.use(notFound);
   app.use(errorHandler);
