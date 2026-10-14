@@ -1,0 +1,25 @@
+{
+  "name": "sponsvidya-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "SponsVidya API — collects and validates student verification documents.",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node --env-file-if-exists=../.env src/index.js",
+    "dev": "node --env-file-if-exists=../.env --watch src/index.js",
+    "seed-test-student": "node --env-file-if-exists=../.env scripts/seed-test-student.js",
+    "test": "node --test \"test/**/*.test.js\"",
+    "test:mongo": "node --env-file-if-exists=../.env --test-concurrency=1 --test \"test/**/*.test.js\"",
+    "hash-password": "node scripts/hash-password.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "mongodb": "^7.7.0",
+    "multer": "^2.4.0"
+  }
+}
