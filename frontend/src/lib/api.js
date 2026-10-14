@@ -37,8 +37,8 @@ async function request(path, { method = 'GET', token, json } = {}) {
     throw new ApiError(OFFLINE, { code: 'NETWORK_ERROR' });
   }
   const data = await res.json().catch(() => null);
-  // A non-JSON 5xx usually means the Vite proxy couldn't reach the server.
-  if (!data && res.status >= 500) throw new ApiError(OFFLINE, { status: res.status, code: 'NETWORK_ERROR' });
+  // A non-JSON reply means we didn't reach the API (proxy down, or no server behind this URL).
+  if (!data) throw new ApiError(OFFLINE, { status: res.status, code: 'NETWORK_ERROR' });
   if (!res.ok || !data?.ok) throw toError(res.status, data);
   return data;
 }
@@ -95,7 +95,7 @@ export const api = {
           /* not JSON */
         }
         if (xhr.status >= 200 && xhr.status < 300 && data?.ok) resolve(data);
-        else if (!data && xhr.status >= 500) reject(new ApiError(OFFLINE, { status: xhr.status, code: 'NETWORK_ERROR' }));
+        else if (!data) reject(new ApiError(OFFLINE, { status: xhr.status, code: 'NETWORK_ERROR' }));
         else reject(toError(xhr.status, data));
       };
       xhr.onerror = () => reject(new ApiError(OFFLINE, { code: 'NETWORK_ERROR' }));
