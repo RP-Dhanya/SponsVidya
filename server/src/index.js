@@ -11,13 +11,17 @@ if (!config.mongoUri) {
   process.exit(1);
 }
 
+// Keep retrying instead of exiting, so a brief network or DNS hiccup doesn't leave the server down.
 let repos;
-try {
-  repos = await connectMongo(config.mongoUri, config.mongoDb);
-  console.log(`Connected to MongoDB (database "${config.mongoDb}")`);
-} catch (err) {
-  console.error(`Could not connect to MongoDB: ${describeMongoError(err)}`);
-  process.exit(1);
+for (let attempt = 1; !repos; attempt++) {
+  try {
+    repos = await connectMongo(config.mongoUri, config.mongoDb);
+    console.log(`Connected to MongoDB (database "${config.mongoDb}")`);
+  } catch (err) {
+    const waitSec = Math.min(30, 5 * attempt);
+    console.error(`Could not connect to MongoDB (attempt ${attempt}): ${describeMongoError(err)} Retrying in ${waitSec}s…`);
+    await new Promise((resolve) => setTimeout(resolve, waitSec * 1000));
+  }
 }
 
 const app = createApp(config, repos);
