@@ -115,7 +115,7 @@ export default function StudentOverview() {
                 <li key={s.id} className="flex items-center justify-between gap-3 py-4 hover:bg-white/30 dark:hover:bg-stone-800/30 px-2 -mx-2 rounded transition-colors">
                   <span className="min-w-0 truncate font-medium text-stone-900 dark:text-stone-100">{s.institution}</span>
                   <span className="shrink-0 text-xs text-stone-500 dark:text-stone-400">
-                    {s.supports.map((k) => NEED_LABEL[k]).join(‘, ‘)} · {formatDate(s.createdAt)}
+                    {s.supports.map((k) => NEED_LABEL[k]).join(", ")} · {formatDate(s.createdAt)}
                   </span>
                 </li>
               ))}
