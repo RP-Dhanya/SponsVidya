@@ -1,22 +1,26 @@
 import { useState } from 'react';
 import { Save } from 'lucide-react';
 import { Alert, Button, Card, Field, Input, PageHeader } from '../../components/ui';
+import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
 import { useCurrentSponsor } from '../../hooks/useProfile';
-import { sleep } from '../../lib/utils';
+import { api } from '../../lib/api';
 import { isPhone } from '../../lib/validation';
 
 export default function SponsorProfile() {
   const sponsor = useCurrentSponsor();
-  const { updateSponsor } = useData();
+  const { sponsorToken } = useAuth();
+  const { upsertSponsor } = useData();
   const [v, setV] = useState({ name: sponsor.name, institution: sponsor.institution, phone: sponsor.phone });
   const [errors, setErrors] = useState({});
+  const [serverError, setServerError] = useState('');
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
 
   const set = (k) => (e) => {
     setV((s) => ({ ...s, [k]: e.target.value }));
     setErrors((er) => ({ ...er, [k]: undefined }));
+    setServerError('');
     setSaved(false);
   };
 
@@ -29,10 +33,21 @@ export default function SponsorProfile() {
     setErrors(er);
     if (Object.keys(er).length) return;
     setBusy(true);
-    await sleep(500);
-    updateSponsor(sponsor.id, { name: v.name.trim(), institution: v.institution.trim(), phone: v.phone.trim() });
-    setBusy(false);
-    setSaved(true);
+    setServerError('');
+    try {
+      const res = await api.updateSponsorMe(sponsorToken, {
+        name: v.name.trim(),
+        institution: v.institution.trim(),
+        phone: v.phone.trim(),
+      });
+      upsertSponsor(res.sponsor);
+      setSaved(true);
+    } catch (err) {
+      setErrors(err.fields ?? {});
+      setServerError(err.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -41,6 +56,7 @@ export default function SponsorProfile() {
       <Card className="max-w-xl p-5">
         <form onSubmit={save} noValidate className="space-y-4">
           {saved && <Alert tone="success">Profile saved.</Alert>}
+          {serverError && <Alert tone="error">{serverError}</Alert>}
           <Field label="Full name" htmlFor="sp-name" error={errors.name}>
             <Input id="sp-name" value={v.name} onChange={set('name')} error={errors.name} />
           </Field>

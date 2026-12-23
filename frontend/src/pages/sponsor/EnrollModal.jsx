@@ -2,14 +2,17 @@ import { useEffect, useState } from 'react';
 import { Check, CircleCheck } from 'lucide-react';
 import { Alert, Button, Field, Input, Modal } from '../../components/ui';
 import { StudentStatusBadge } from '../../components/verification';
+import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
+import { api } from '../../lib/api';
 import { COLLEGE, NEEDS, NEED_LABEL, isFullyVerified } from '../../lib/constants';
-import { cx, fullName, normalize, sleep } from '../../lib/utils';
+import { cx, fullName, normalize } from '../../lib/utils';
 import { hasErrors, isEmail, isPhone } from '../../lib/validation';
 
 // Sponsor enrolls support for one student, identified by name + college register number.
 // The college scholarship cell then contacts the sponsor offline.
 export default function EnrollModal({ open, onClose, sponsor, student: preselected }) {
+  const { sponsorToken } = useAuth();
   const { data, addSponsorship } = useData();
   const [v, setV] = useState(null);
   const [errors, setErrors] = useState({});
@@ -64,20 +67,22 @@ export default function EnrollModal({ open, onClose, sponsor, student: preselect
     if (hasErrors(er)) return;
 
     setBusy(true);
-    await sleep(600);
-    addSponsorship({
-      sponsorId: sponsor.id,
-      sponsorName: sponsor.name,
-      institution: v.institution.trim(),
-      phone: v.phone.trim(),
-      email: v.email.trim().toLowerCase(),
-      studentId: student.id,
-      studentName: fullName(student),
-      regNo: student.regNo,
-      supports: v.supports,
-    });
-    setBusy(false);
-    setDone(true);
+    try {
+      const res = await api.createSponsorship(sponsorToken, {
+        institution: v.institution.trim(),
+        phone: v.phone.trim(),
+        email: v.email.trim().toLowerCase(),
+        studentName: v.studentName.trim(),
+        regNo: student.regNo,
+        supports: v.supports,
+      });
+      addSponsorship(res.sponsorship);
+      setDone(true);
+    } catch (err) {
+      setErrors({ ...(err.fields ?? {}), form: err.message });
+    } finally {
+      setBusy(false);
+    }
   }
 
   const options = student ? NEEDS.filter((n) => student.needs.includes(n.key)) : [];

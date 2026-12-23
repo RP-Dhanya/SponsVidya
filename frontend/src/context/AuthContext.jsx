@@ -1,48 +1,39 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { ADMIN_ACCOUNT } from '../data/admin';
-import { TEST_USERS, withTestRecords } from '../data/testAccounts';
 import { api } from '../lib/api';
-import { ROLES } from '../lib/constants';
-import { hashPassword } from '../lib/hash';
 import { load, save } from '../lib/storage';
-import { sleep, today, uid } from '../lib/utils';
 import { useData } from './DataContext';
 
-// Students and the admin log in through the server (students are stored in MongoDB).
-// Sponsor accounts are still stored in the browser until they move to the database.
-const USERS_KEY = 'sv-users-v2';
-const SESSION_KEY = 'sv-session-v2';
-// Server-issued session: { role: 'admin' | 'student', token, expiresAt, student? }
+// All accounts (admin, student, sponsor) log in through the server (students and sponsors live in MongoDB).
+// Server-issued session: { role: 'admin' | 'student' | 'sponsor', token, expiresAt, student?, sponsor? }
 const SERVER_SESSION_KEY = 'sv-server-session';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
-  const { addSponsor, upsertStudent } = useData();
-  // Only sponsor accounts are kept locally now; older local student accounts are dropped.
-  const [users, setUsers] = useState(() =>
-    withTestRecords(load(USERS_KEY, []).filter((u) => u.role === 'sponsor'), TEST_USERS),
-  );
-  const [sessionId, setSessionId] = useState(() => load(SESSION_KEY, null));
+  const { upsertStudent, upsertSponsor, clearData } = useData();
   const [serverSession, setServerSession] = useState(() => load(SERVER_SESSION_KEY, null));
 
-  useEffect(() => save(USERS_KEY, users), [users]);
-  useEffect(() => save(SESSION_KEY, sessionId), [sessionId]);
   useEffect(() => save(SERVER_SESSION_KEY, serverSession), [serverSession]);
 
   const serverValid = !!serverSession && new Date(serverSession.expiresAt) > new Date();
 
   const user = useMemo(() => {
-    if (sessionId === 'admin') return serverValid && serverSession.role === 'admin' ? ADMIN_ACCOUNT : null;
-    if (sessionId === 'student') {
-      if (!serverValid || serverSession.role !== 'student') return null;
+    if (!serverValid) return null;
+    if (serverSession.role === 'admin') return ADMIN_ACCOUNT;
+    if (serverSession.role === 'student' && serverSession.student) {
       const s = serverSession.student;
       return { id: 'student', role: 'student', name: s.name, email: s.email, profileId: s.id };
     }
-    return users.find((u) => u.id === sessionId) ?? null;
-  }, [users, sessionId, serverSession, serverValid]);
+    if (serverSession.role === 'sponsor' && serverSession.sponsor) {
+      const s = serverSession.sponsor;
+      return { id: 'sponsor', role: 'sponsor', name: s.name, email: s.email, profileId: s.id };
+    }
+    return null;
+  }, [serverSession, serverValid]);
 
   function startStudentSession({ token, expiresAt, student }) {
+    clearData();
     upsertStudent(student);
     setServerSession({
       role: 'student',
@@ -50,29 +41,32 @@ export function AuthProvider({ children }) {
       expiresAt,
       student: { id: student.id, name: `${student.firstName} ${student.lastName}`.trim(), email: student.email },
     });
-    setSessionId('student');
     return { role: 'student' };
+  }
+
+  function startSponsorSession({ token, expiresAt, sponsor }) {
+    clearData();
+    upsertSponsor(sponsor);
+    setServerSession({
+      role: 'sponsor',
+      token,
+      expiresAt,
+      sponsor: { id: sponsor.id, name: sponsor.name, email: sponsor.email },
+    });
+    return { role: 'sponsor' };
   }
 
   async function login({ role, identifier, password }) {
     if (role === 'admin') {
       const { token, expiresAt } = await api.adminLogin(identifier.trim(), password);
+      clearData();
       setServerSession({ role: 'admin', token, expiresAt });
-      setSessionId('admin');
       return ADMIN_ACCOUNT;
     }
     if (role === 'student') {
       return startStudentSession(await api.studentLogin(identifier.trim().toLowerCase(), password));
     }
-
-    await sleep(500);
-    const found = users.find((u) => u.email === identifier.trim().toLowerCase());
-    if (!found || found.passwordHash !== hashPassword(password)) throw new Error('Incorrect email or password.');
-    if (found.role !== role) {
-      throw new Error(`This account is registered as a ${ROLES[found.role].label.toLowerCase()}. Switch tabs to log in.`);
-    }
-    setSessionId(found.id);
-    return found;
+    return startSponsorSession(await api.sponsorLogin(identifier.trim().toLowerCase(), password));
   }
 
   // Server validation errors carry per-field messages in `err.fields`.
@@ -90,33 +84,37 @@ export function AuthProvider({ children }) {
       });
       return startStudentSession(res);
     }
-
-    await sleep(600);
-    const email = form.email.trim().toLowerCase();
-    if (users.some((u) => u.email === email)) {
-      throw new Error('An account with this email already exists. Try logging in instead.');
-    }
-    const name = form.fullName.trim().replace(/\s+/g, ' ');
-    const profileId = uid('spn');
-    addSponsor({ id: profileId, name, institution: form.institution.trim(), email, phone: form.phone.trim(), joinedAt: today() });
-    const newUser = { id: uid('usr'), role, email, passwordHash: hashPassword(form.password), name, profileId };
-    setUsers((u) => [...u, newUser]);
-    setSessionId(newUser.id);
-    return newUser;
+    const res = await api.sponsorRegister({
+      fullName: form.fullName,
+      institution: form.institution,
+      email: form.email,
+      phone: form.phone,
+      password: form.password,
+    });
+    return startSponsorSession(res);
   }
 
   const logout = () => {
     if (serverSession?.role === 'admin') api.adminLogout(serverSession.token).catch(() => {});
     if (serverSession?.role === 'student') api.studentLogout(serverSession.token).catch(() => {});
+    if (serverSession?.role === 'sponsor') api.sponsorLogout(serverSession.token).catch(() => {});
     setServerSession(null);
-    setSessionId(null);
+    clearData();
   };
 
-  const tokenFor = (role) => (serverValid && serverSession.role === role && sessionId === role ? serverSession.token : null);
+  const tokenFor = (role) => (serverValid && serverSession.role === role ? serverSession.token : null);
 
   return (
     <AuthContext.Provider
-      value={{ user, adminToken: tokenFor('admin'), studentToken: tokenFor('student'), login, register, logout }}
+      value={{
+        user,
+        adminToken: tokenFor('admin'),
+        studentToken: tokenFor('student'),
+        sponsorToken: tokenFor('sponsor'),
+        login,
+        register,
+        logout,
+      }}
     >
       {children}
     </AuthContext.Provider>

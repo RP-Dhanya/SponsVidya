@@ -52,13 +52,24 @@ export const api = {
   reviewDocument: (token, id, status, note) =>
     request(`/admin/documents/${enc(id)}`, { method: 'PATCH', token, json: { status, note } }),
   adminStudents: (token) => request('/admin/students', { token }),
+  adminSponsors: (token) => request('/admin/sponsors', { token }),
+  adminSponsorships: (token) => request('/admin/sponsorships', { token }),
 
   studentRegister: (form) => request('/students/register', { method: 'POST', json: form }),
   studentLogin: (email, password) => request('/students/login', { method: 'POST', json: { email, password } }),
   studentLogout: (token) => request('/students/logout', { method: 'POST', token }),
   studentMe: (token) => request('/students/me', { token }),
   updateStudentMe: (token, patch) => request('/students/me', { method: 'PATCH', token, json: patch }),
+  studentSponsorships: (token) => request('/students/me/sponsorships', { token }),
   studentDirectory: () => request('/students'),
+
+  sponsorRegister: (form) => request('/sponsors/register', { method: 'POST', json: form }),
+  sponsorLogin: (email, password) => request('/sponsors/login', { method: 'POST', json: { email, password } }),
+  sponsorLogout: (token) => request('/sponsors/logout', { method: 'POST', token }),
+  sponsorMe: (token) => request('/sponsors/me', { token }),
+  updateSponsorMe: (token, patch) => request('/sponsors/me', { method: 'PATCH', token, json: patch }),
+  sponsorSponsorships: (token) => request('/sponsors/sponsorships', { token }),
+  createSponsorship: (token, payload) => request('/sponsorships', { method: 'POST', token, json: payload }),
 
   // Opens a document in a new tab (the request needs the admin token, so a plain link won't do).
   async openDocument(token, id) {

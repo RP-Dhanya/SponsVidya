@@ -1,10 +1,11 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { GridFSBucket, MongoClient, ObjectId } from 'mongodb';
 
-// Storage for student accounts, login sessions and verification documents. Two implementations
-// share one interface: MongoDB for the real server, in-memory for tests.
+// Storage for student accounts, sponsor accounts, sponsorships, login sessions and verification
+// documents. Two implementations share one interface: MongoDB for the real server, in-memory for tests.
 //
 // documents.list(filter) accepts { regNo, regNos, status, type } and returns newest first.
+// sponsorships.list(filter) accepts { sponsorId, studentId } and returns newest first.
 
 export class DuplicateError extends Error {
   constructor(field) {
@@ -36,6 +37,8 @@ export async function connectMongo(uri, dbName) {
   await db.command({ ping: 1 });
 
   const students = db.collection('students');
+  const sponsors = db.collection('sponsors');
+  const sponsorships = db.collection('sponsorships');
   const sessions = db.collection('sessions');
   const documents = db.collection('documents');
   // The uploaded files themselves are stored in GridFS (documentFiles.files / documentFiles.chunks).
@@ -43,6 +46,10 @@ export async function connectMongo(uri, dbName) {
   await Promise.all([
     students.createIndex({ email: 1 }, { unique: true }),
     students.createIndex({ regNo: 1 }, { unique: true }),
+    sponsors.createIndex({ email: 1 }, { unique: true }),
+    sponsorships.createIndex({ sponsorId: 1, createdAt: -1 }),
+    sponsorships.createIndex({ studentId: 1, createdAt: -1 }),
+    sponsorships.createIndex({ createdAt: -1 }),
     // Only a hash of each session token is stored; expired sessions are removed automatically.
     sessions.createIndex({ tokenHash: 1 }, { unique: true }),
     sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
@@ -62,12 +69,16 @@ export async function connectMongo(uri, dbName) {
     ...(type && { type }),
   });
 
-  const toStudent = (doc) => {
+  const toRecord = (doc) => {
     if (!doc) return null;
     const { _id, ...rest } = doc;
     return { id: _id.toHexString(), ...rest };
   };
   const byId = (id) => (ObjectId.isValid(id) ? { _id: new ObjectId(id) } : null);
+  const sponsorshipQuery = ({ sponsorId, studentId } = {}) => ({
+    ...(sponsorId && { sponsorId }),
+    ...(studentId && { studentId }),
+  });
 
   return {
     close: () => client.close(),
@@ -77,23 +88,53 @@ export async function connectMongo(uri, dbName) {
       async create(data) {
         try {
           const { insertedId } = await students.insertOne({ ...data });
-          return toStudent({ _id: insertedId, ...data });
+          return toRecord({ _id: insertedId, ...data });
         } catch (err) {
           if (err.code === 11000) throw new DuplicateError(Object.keys(err.keyPattern ?? { email: 1 })[0]);
           throw err;
         }
       },
-      findByEmail: async (email) => toStudent(await students.findOne({ email })),
+      findByEmail: async (email) => toRecord(await students.findOne({ email })),
+      findByRegNo: async (regNo) => toRecord(await students.findOne({ regNo })),
       async findById(id) {
         const q = byId(id);
-        return q ? toStudent(await students.findOne(q)) : null;
+        return q ? toRecord(await students.findOne(q)) : null;
       },
-      list: async () => (await students.find().sort({ createdAt: -1 }).toArray()).map(toStudent),
+      list: async () => (await students.find().sort({ createdAt: -1 }).toArray()).map(toRecord),
       async update(id, patch) {
         const q = byId(id);
         if (!q) return null;
-        return toStudent(await students.findOneAndUpdate(q, { $set: patch }, { returnDocument: 'after' }));
+        return toRecord(await students.findOneAndUpdate(q, { $set: patch }, { returnDocument: 'after' }));
       },
+    },
+    sponsors: {
+      async create(data) {
+        try {
+          const { insertedId } = await sponsors.insertOne({ ...data });
+          return toRecord({ _id: insertedId, ...data });
+        } catch (err) {
+          if (err.code === 11000) throw new DuplicateError(Object.keys(err.keyPattern ?? { email: 1 })[0]);
+          throw err;
+        }
+      },
+      findByEmail: async (email) => toRecord(await sponsors.findOne({ email })),
+      async findById(id) {
+        const q = byId(id);
+        return q ? toRecord(await sponsors.findOne(q)) : null;
+      },
+      list: async () => (await sponsors.find().sort({ createdAt: -1 }).toArray()).map(toRecord),
+      async update(id, patch) {
+        const q = byId(id);
+        if (!q) return null;
+        return toRecord(await sponsors.findOneAndUpdate(q, { $set: patch }, { returnDocument: 'after' }));
+      },
+    },
+    sponsorships: {
+      async create(data) {
+        const { insertedId } = await sponsorships.insertOne({ ...data });
+        return toRecord({ _id: insertedId, ...data });
+      },
+      list: async (filter) => (await sponsorships.find(sponsorshipQuery(filter)).sort({ createdAt: -1 }).toArray()).map(toRecord),
     },
     sessions: {
       async create(data, ttlMs) {
@@ -104,7 +145,7 @@ export async function connectMongo(uri, dbName) {
       },
       async find(token) {
         const s = await sessions.findOne({ tokenHash: tokenHash(token), expiresAt: { $gt: new Date() } });
-        return s && { role: s.role, studentId: s.studentId ?? null };
+        return s && { role: s.role, studentId: s.studentId ?? null, sponsorId: s.sponsorId ?? null };
       },
       revoke: (token) => sessions.deleteOne({ tokenHash: tokenHash(token) }),
     },
@@ -151,11 +192,14 @@ export async function connectMongo(uri, dbName) {
 
 export function memoryRepos() {
   const students = new Map();
+  const sponsors = new Map();
+  const sponsorships = new Map();
   const sessions = new Map();
   const documents = new Map();
   const files = new Map();
   const matches = (d, { regNo, regNos, status, type } = {}) =>
     (!regNo || d.regNo === regNo) && (!regNos || regNos.includes(d.regNo)) && (!status || d.status === status) && (!type || d.type === type);
+  const byTimeDesc = (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
   return {
     fileCount: async () => files.size, // test helper
     documents: {
@@ -202,6 +246,10 @@ export function memoryRepos() {
         const s = [...students.values()].find((x) => x.email === email);
         return s ? { ...s } : null;
       },
+      async findByRegNo(regNo) {
+        const s = [...students.values()].find((x) => x.regNo === regNo);
+        return s ? { ...s } : null;
+      },
       findById: async (id) => (students.has(id) ? { ...students.get(id) } : null),
       list: async () => [...students.values()].map((s) => ({ ...s })),
       async update(id, patch) {
@@ -209,6 +257,39 @@ export function memoryRepos() {
         students.set(id, { ...students.get(id), ...patch });
         return { ...students.get(id) };
       },
+    },
+    sponsors: {
+      async create(data) {
+        for (const s of sponsors.values()) {
+          if (s.email === data.email) throw new DuplicateError('email');
+        }
+        const s = { id: randomUUID(), ...data };
+        sponsors.set(s.id, s);
+        return { ...s };
+      },
+      async findByEmail(email) {
+        const s = [...sponsors.values()].find((x) => x.email === email);
+        return s ? { ...s } : null;
+      },
+      findById: async (id) => (sponsors.has(id) ? { ...sponsors.get(id) } : null),
+      list: async () => [...sponsors.values()].sort(byTimeDesc).map((s) => ({ ...s })),
+      async update(id, patch) {
+        if (!sponsors.has(id)) return null;
+        sponsors.set(id, { ...sponsors.get(id), ...patch });
+        return { ...sponsors.get(id) };
+      },
+    },
+    sponsorships: {
+      async create(data) {
+        const s = { id: randomUUID(), ...data };
+        sponsorships.set(s.id, s);
+        return { ...s };
+      },
+      list: async ({ sponsorId, studentId } = {}) =>
+        [...sponsorships.values()]
+          .filter((x) => (!sponsorId || x.sponsorId === sponsorId) && (!studentId || x.studentId === studentId))
+          .sort(byTimeDesc)
+          .map((x) => ({ ...x })),
     },
     sessions: {
       async create(data, ttlMs) {
@@ -219,7 +300,7 @@ export function memoryRepos() {
       },
       async find(token) {
         const s = sessions.get(tokenHash(token));
-        return s && s.expiresAt > new Date() ? { role: s.role, studentId: s.studentId ?? null } : null;
+        return s && s.expiresAt > new Date() ? { role: s.role, studentId: s.studentId ?? null, sponsorId: s.sponsorId ?? null } : null;
       },
       revoke: async (token) => sessions.delete(tokenHash(token)),
     },

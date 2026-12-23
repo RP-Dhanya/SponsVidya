@@ -37,14 +37,13 @@ export function bearerToken(req) {
 }
 
 // Requires `Authorization: Bearer <token>` for a session of the given role.
-// Sets req.session = { role, studentId }.
+// Sets req.session = { role, studentId, sponsorId }.
 export function requireRole(sessions, role) {
-  const who = role === 'admin' ? 'admin' : 'student';
   return async (req, res, next) => {
     const token = bearerToken(req);
     const session = token ? await sessions.find(token) : null;
     if (!session || session.role !== role) {
-      return next(new ApiError(401, 'UNAUTHORIZED', `Your ${who} session has expired. Please log in again.`));
+      return next(new ApiError(401, 'UNAUTHORIZED', `Your ${role} session has expired. Please log in again.`));
     }
     req.session = session;
     next();

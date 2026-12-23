@@ -1,38 +1,22 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { TEST_DATA, withTestRecords } from '../data/testAccounts';
+import { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import { toVerification } from '../lib/documents';
-import { load, save } from '../lib/storage';
-import { today, uid } from '../lib/utils';
 
-// Students (accounts, profiles, document status) come from the server / MongoDB and are only
-// cached here. Sponsors and sponsor enrollments are still stored in the browser for now.
-const DATA_KEY = 'sv-data-v2';
-const LOCAL_EMPTY = { sponsors: [], sponsorships: [] };
+// Students, sponsors and sponsorships all come from the server / MongoDB and are only cached here.
 
 // Server student → shape used by the pages (adds `verification` from its documents).
 const fromServer = (s) => ({ ...s, verification: toVerification(s.documents ?? []) });
+const replaceIfChanged = (prev, next) => (JSON.stringify(next) === JSON.stringify(prev) ? prev : next);
 
 const DataContext = createContext(null);
 
 export function DataProvider({ children }) {
-  const [local, setLocal] = useState(() => {
-    const saved = load(DATA_KEY, LOCAL_EMPTY);
-    return {
-      sponsors: withTestRecords(saved.sponsors ?? [], TEST_DATA.sponsors),
-      sponsorships: saved.sponsorships ?? [],
-    };
-  });
   const [students, setStudentList] = useState([]);
-
-  useEffect(() => save(DATA_KEY, local), [local]);
+  const [sponsors, setSponsorList] = useState([]);
+  const [sponsorships, setSponsorshipList] = useState([]);
 
   // Replace the cached student list (skips the update when nothing changed).
   const setStudents = useCallback(
-    (list) =>
-      setStudentList((prev) => {
-        const next = list.map(fromServer);
-        return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
-      }),
+    (list) => setStudentList((prev) => replaceIfChanged(prev, list.map(fromServer))),
     [],
   );
 
@@ -46,28 +30,41 @@ export function DataProvider({ children }) {
     [],
   );
 
-  const updateSponsor = useCallback(
-    (id, patch) => setLocal((d) => ({ ...d, sponsors: d.sponsors.map((x) => (x.id === id ? { ...x, ...patch } : x)) })),
+  const setSponsors = useCallback(
+    (list) => setSponsorList((prev) => replaceIfChanged(prev, list)),
     [],
   );
-  const addSponsor = useCallback((sponsor) => setLocal((d) => ({ ...d, sponsors: [...d.sponsors, sponsor] })), []);
 
-  // A sponsor's commitment to help one student with one or more needs.
-  // Several sponsors may enroll for the same student.
+  const upsertSponsor = useCallback(
+    (s) =>
+      setSponsorList((prev) =>
+        prev.some((x) => x.id === s.id) ? prev.map((x) => (x.id === s.id ? s : x)) : [s, ...prev],
+      ),
+    [],
+  );
+
+  const setSponsorships = useCallback(
+    (list) => setSponsorshipList((prev) => replaceIfChanged(prev, list)),
+    [],
+  );
+
+  // Prepend a server-created sponsorship (skips duplicates by id).
   const addSponsorship = useCallback(
-    (entry) =>
-      setLocal((d) => ({
-        ...d,
-        sponsorships: [{ id: uid('sh'), createdAt: today(), ...entry }, ...d.sponsorships],
-      })),
+    (entry) => setSponsorshipList((prev) => (prev.some((x) => x.id === entry.id) ? prev : [entry, ...prev])),
     [],
   );
 
-  const data = useMemo(() => ({ ...local, students }), [local, students]);
+  const clearData = useCallback(() => {
+    setStudentList([]);
+    setSponsorList([]);
+    setSponsorshipList([]);
+  }, []);
+
+  const data = useMemo(() => ({ students, sponsors, sponsorships }), [students, sponsors, sponsorships]);
 
   const value = useMemo(
-    () => ({ data, setStudents, upsertStudent, updateSponsor, addSponsor, addSponsorship }),
-    [data, setStudents, upsertStudent, updateSponsor, addSponsor, addSponsorship],
+    () => ({ data, setStudents, upsertStudent, setSponsors, upsertSponsor, setSponsorships, addSponsorship, clearData }),
+    [data, setStudents, upsertStudent, setSponsors, upsertSponsor, setSponsorships, addSponsorship, clearData],
   );
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
